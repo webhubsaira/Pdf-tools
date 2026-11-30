@@ -3,7 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <script>document.documentElement.classList.add('js-reveal');</script>
+    <!-- Same-origin file, so the CSP needs no hash and no 'unsafe-inline' for it. -->
+    <script src="/theme-early.js"></script>
     <title>Security & Privacy Architecture - pdfilove</title>
     <meta name="description" content="How pdfilove keeps documents private: client-side sandboxing, no uploads, no storage, and no third-party document processing." />
 
@@ -140,12 +141,35 @@
               When pdfilove finishes processing a document (such as merging pages or stamping a watermark), the output <code>Uint8Array</code> is packaged as a local binary <code>Blob</code>.
             </p>
             <p style="color: var(--color-text-secondary);">
-              The download is initiated via an ephemeral <code>blob:</code> URL. This URL is scoped strictly to your browser tab session and is actively revoked by our memory garbage collection lifecycle.
+              The download is initiated via an ephemeral <code>blob:</code> URL. This URL is scoped strictly to your browser tab session, is revoked automatically shortly after the download starts, and is released again when the tab closes.
             </p>
           </section>
 
           <section data-reveal style="margin-bottom: 32px;">
-            <h2 style="font-size: 1.35rem; font-weight: 700; margin-bottom: 12px;">3. Cryptographic Hygiene & Password Protection</h2>
+            <h2 style="font-size: 1.35rem; font-weight: 700; margin-bottom: 12px;">3. Untrusted Documents, Filenames and Metadata</h2>
+            <p style="color: var(--color-text-secondary); margin-bottom: 12px;">
+              A file is data, never code. Anything derived from a document — its filename, PDF title, author, subject, keywords, spreadsheet cell text, or recognised OCR text — is written into the page as plain text rather than as HTML, so a name like <code>&lt;img src=x onerror=alert(1)&gt;.pdf</code> appears exactly as typed and cannot execute.
+            </p>
+            <p style="color: var(--color-text-secondary); margin-bottom: 12px;">
+              PDF parsing runs through pdf.js with document scripting, XFA form generation and dynamic evaluation all disabled. HTML files converted to PDF are sanitised first: scripts, event handlers, <code>javascript:</code> URLs, forms, frames and remote images are removed, and CSS that could reach the network is stripped. The layout frame used for Office conversion is sandboxed and same-origin only.
+            </p>
+            <p style="color: var(--color-text-secondary);">
+              Oversized work is refused before it starts. Files above 100&nbsp;MB are rejected, page counts are capped per tool, and a page whose dimensions would need an oversized raster canvas is reported instead of being rendered.
+            </p>
+          </section>
+
+          <section data-reveal style="margin-bottom: 32px;">
+            <h2 style="font-size: 1.35rem; font-weight: 700; margin-bottom: 12px;">4. Response Headers & Network Isolation</h2>
+            <p style="color: var(--color-text-secondary); margin-bottom: 12px;">
+              The site is served with a strict Content-Security-Policy: scripts and styles load only from this origin, <code>object-src</code> is <code>'none'</code>, the page cannot be framed (<code>frame-ancestors 'none'</code>), and <code>base-uri</code> is pinned to <code>'self'</code>. Inline scripts and inline event handlers are not permitted, so a markup injection has nothing to execute. <code>X-Content-Type-Options: nosniff</code>, a strict referrer policy and HSTS are sent on every response.
+            </p>
+            <p style="color: var(--color-text-secondary);">
+              The WebAssembly that powers PDF rendering and OCR runs from this origin with <code>'wasm-unsafe-eval'</code> only — never <code>'unsafe-eval'</code> for JavaScript. Runtime assets (font programs, character maps, image decoders, OCR language data) are self-hosted, so no third-party CDN learns when a document is opened.
+            </p>
+          </section>
+
+          <section data-reveal style="margin-bottom: 32px;">
+            <h2 style="font-size: 1.35rem; font-weight: 700; margin-bottom: 12px;">5. Cryptographic Hygiene & Password Protection</h2>
             <p style="color: var(--color-text-secondary);">
               For tools that support password encryption or protection, user-entered passphrases are used directly to configure the document's security handler and are never transmitted or logged.
             </p>

@@ -262,3 +262,23 @@ describe('tool settings', () => {
     expect(document.getElementById('modal-alert')?.textContent).toMatch(/at least one file/i);
   });
 });
+
+describe('marketing page actions', () => {
+  it('opens a tool from a data-open-tool control without inline handlers', async () => {
+    await boot();
+    const card = /** @type {HTMLElement} */ (document.querySelector('[data-open-tool="merge-pdf"]'));
+    expect(card).toBeTruthy();
+    card.click();
+    const overlay = document.getElementById('tool-modal-overlay');
+    expect(overlay?.classList.contains('open')).toBe(true);
+    expect(overlay?.getAttribute('aria-hidden')).toBe('false');
+  });
+
+  it('opens a tool from a marketing feature card', async () => {
+    await boot();
+    const card = /** @type {HTMLElement} */ (document.querySelector('[data-open-tool="compress-pdf"]'));
+    expect(card).toBeTruthy();
+    card.click();
+    expect(document.getElementById('tool-modal-title')?.textContent).toMatch(/compress/i);
+  });
+});

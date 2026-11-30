@@ -17,3 +17,7 @@ service-account*.json
 # Python bytecode from the test-fixture generator
 __pycache__/
 tests/fixtures/__pycache__/
+
+# Generated at build time from node_modules (scripts/prepare-runtime-assets.mjs)
+public/ocr/
+public/pdfjs/

@@ -3,7 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <script>document.documentElement.classList.add('js-reveal');</script>
+    <!-- Same-origin file, so the CSP needs no hash and no 'unsafe-inline' for it. -->
+    <script src="/theme-early.js"></script>
     <title>All PDF Tools - pdfilove Directory</title>
     <meta name="description" content="Browse pdfilove's full suite of 30+ PDF tools: merge, split, compress, watermark, rotate, protect, unlock, OCR and convert PDF to Word, Excel, PowerPoint, JPG and more." />
 
@@ -42,7 +43,7 @@
         </nav>
 
         <div class="header-actions">
-          <button type="button" class="btn btn-primary btn-sm btn-header-cta" onclick="window.DocuFlowApp.openToolStudio('merge-pdf')">
+          <button type="button" class="btn btn-primary btn-sm btn-header-cta" data-open-tool="merge-pdf">
             Quick Merge
           </button>
           <button type="button" class="menu-toggle" aria-label="Toggle navigation menu" aria-expanded="false">
@@ -97,7 +98,7 @@
 
           <!-- Featured Quick Suites Bar -->
           <div data-reveal-group style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-bottom: 36px;">
-            <div class="featured-mini-card" style="flex-direction: row; gap: 14px; text-align: left;" onclick="window.DocuFlowApp.openToolStudio('word-to-pdf')">
+            <div class="featured-mini-card" style="flex-direction: row; gap: 14px; text-align: left;" data-open-tool="word-to-pdf">
               <img src="/assets/aistudio/WhatsApp_Image_2026-10-28_at_12.11.28_PM_86a1cbe2.jpeg" alt="Word to PDF" style="margin-bottom: 0; width: 56px; height: 56px;" />
               <div>
                 <h4 style="margin-bottom: 2px;">Word to PDF</h4>
@@ -105,7 +106,7 @@
               </div>
             </div>
 
-            <div class="featured-mini-card" style="flex-direction: row; gap: 14px; text-align: left;" onclick="window.DocuFlowApp.openToolStudio('pdf-to-word')">
+            <div class="featured-mini-card" style="flex-direction: row; gap: 14px; text-align: left;" data-open-tool="pdf-to-word">
               <img src="/assets/aistudio/WhatsApp_Image_2026-10-28_at_12.11.30_PM__1__54b16a33.jpeg" alt="PDF to Word Free" style="margin-bottom: 0; width: 56px; height: 56px;" />
               <div>
                 <h4 style="margin-bottom: 2px;">PDF to Word Free</h4>
@@ -113,7 +114,7 @@
               </div>
             </div>
 
-            <div class="featured-mini-card" style="flex-direction: row; gap: 14px; text-align: left;" onclick="window.DocuFlowApp.openToolStudio('pdf-to-text')">
+            <div class="featured-mini-card" style="flex-direction: row; gap: 14px; text-align: left;" data-open-tool="pdf-to-text">
               <img src="/assets/aistudio/WhatsApp_Image_2026-10-28_at_12.11.33_PM_b2c37f53.jpeg" alt="OCR PDF" style="margin-bottom: 0; width: 56px; height: 56px;" />
               <div>
                 <h4 style="margin-bottom: 2px;">OCR Text Extractor</h4>
@@ -148,7 +149,7 @@
             <svg class="empty-icon" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
             <h3 class="empty-title">No matching tools found</h3>
             <p class="empty-desc">Please try different keywords or reset the filter.</p>
-            <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('search-clear').click()">Reset Search</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-click="search-clear">Reset Search</button>
           </div>
 
           <!-- Tools Grid -->
@@ -191,10 +192,10 @@
           <div>
             <div class="footer-col-title">Popular Tools</div>
             <ul class="footer-links">
-              <li><a href="#" class="footer-link" onclick="window.DocuFlowApp.openToolStudio('merge-pdf'); return false;">Merge PDF</a></li>
-              <li><a href="#" class="footer-link" onclick="window.DocuFlowApp.openToolStudio('split-pdf'); return false;">Split PDF</a></li>
-              <li><a href="#" class="footer-link" onclick="window.DocuFlowApp.openToolStudio('compress-pdf'); return false;">Compress PDF</a></li>
-              <li><a href="#" class="footer-link" onclick="window.DocuFlowApp.openToolStudio('jpg-to-pdf'); return false;">JPG to PDF</a></li>
+              <li><a href="#" class="footer-link" data-open-tool="merge-pdf">Merge PDF</a></li>
+              <li><a href="#" class="footer-link" data-open-tool="split-pdf">Split PDF</a></li>
+              <li><a href="#" class="footer-link" data-open-tool="compress-pdf">Compress PDF</a></li>
+              <li><a href="#" class="footer-link" data-open-tool="jpg-to-pdf">JPG to PDF</a></li>
             </ul>
           </div>
           <div>
@@ -227,15 +228,5 @@
     </footer>
 
     <script type="module" src="./js/main.js"></script>
-    <script>
-      document.addEventListener('DOMContentLoaded', () => {
-        const urlParams = new URLSearchParams(window.location.search);
-        const cat = urlParams.get('cat');
-        if (cat) {
-          const btn = document.querySelector(`.filter-btn[data-category="${cat}"]`);
-          if (btn) btn.click();
-        }
-      });
-    </script>
   </body>
 </html>

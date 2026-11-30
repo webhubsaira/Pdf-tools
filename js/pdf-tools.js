@@ -6,6 +6,7 @@
 import { PDFDocument, rgb, degrees, StandardFonts } from 'pdf-lib';
 import JSZip from 'jszip';
 import './runtime-compat.js';
+import { sanitizeDocumentHtml } from './sanitize.js';
 import { readFileAsArrayBuffer, readFileAsDataURL } from './file-handler.js';
 
 const ENCRYPTED_PDF_ERROR = 'This PDF is password-protected. Use the Unlock PDF tool first, then try again.';
@@ -74,15 +75,118 @@ function yieldToUi() {
 }
 
 /**
+ * Upper bounds that keep a hostile document from exhausting the browser's memory.
+ *
+ * A "PDF bomb" is a small file that expands into an enormous amount of work: a page tree with
+ * tens of thousands of pages, or a page whose MediaBox is measured in metres so that the raster
+ * canvas would need gigabytes. None of these are legitimate for a browser tool, so each is
+ * rejected with an explanation instead of hanging or crashing the tab.
+ */
+const MAX_RASTER_PAGES = 400;
+const MAX_PARSED_PAGES = 1000;
+/** Chrome and Safari refuse to allocate a canvas beyond roughly this size. */
+const MAX_CANVAS_EDGE = 8192;
+const MAX_CANVAS_PIXELS = 40_000_000;
+
+/**
  * Rasterising a very long document is slow and memory heavy in the browser.
  * @param {number} pageCount
  * @param {string} toolName
+ * @param {number} [limit]
  */
-function assertRasterPageBudget(pageCount, toolName) {
-  const MAX_RASTER_PAGES = 400;
-  if (pageCount > MAX_RASTER_PAGES) {
-    throw new Error(`${toolName} works page by page in your browser and is limited to ${MAX_RASTER_PAGES} pages at a time. Split the document first, then run it on each part.`);
+function assertPageBudget(pageCount, toolName, limit = MAX_RASTER_PAGES) {
+  if (!Number.isFinite(pageCount)) throw new Error(`${toolName} could not read this document's page count.`);
+  if (pageCount > limit) {
+    throw new Error(`${toolName} works page by page in your browser and is limited to ${limit} pages at a time. Split the document first, then run it on each part.`);
   }
+}
+
+/**
+ * Check a pdf.js viewport before a canvas is allocated for it.
+ * @param {{ width: number, height: number }} viewport
+ * @param {string} toolName
+ * @returns {{ width: number, height: number }}
+ */
+function canvasDimensions(viewport, toolName) {
+  const width = Math.ceil(viewport.width);
+  const height = Math.ceil(viewport.height);
+  const tooLarge = !Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1
+    || width > MAX_CANVAS_EDGE || height > MAX_CANVAS_EDGE
+    || width * height > MAX_CANVAS_PIXELS;
+  if (tooLarge) {
+    throw new Error(`${toolName} cannot render a page this large in your browser (${width}×${height} px). The document may be malformed, or set to an unusual page size.`);
+  }
+  return { width, height };
+}
+
+/**
+ * Absolute URL for a file staged in `public/` by scripts/prepare-runtime-assets.mjs.
+ *
+ * In a browser this resolves against the page origin. Under Node (tests, tooling) there is
+ * no origin, so the same files are read from the local `public/` directory instead, which
+ * keeps the production and test code paths identical.
+ *
+ * @param {string} path path inside `public/`, without a leading slash
+ * @returns {string}
+ */
+function runtimeAssetUrl(path) {
+  // Leading slashes are stripped as well: `//ocr/lang` would otherwise be parsed as a
+  // protocol-relative URL and load from a host called "ocr".
+  const clean = path.replace(/^\/+/, '').replace(/\/+$/, '');
+  const trailingSlash = path.endsWith('/') ? '/' : '';
+  const origin = globalThis.location?.href;
+  if (origin) return new URL(`/${clean}${trailingSlash}`, origin).href;
+
+  // No document origin (Node tests, CLI tooling): pdf.js can only read data files over
+  // fetch(), so expose the served path and let the caller point at real files.
+  return `/${clean}${trailingSlash}`;
+}
+
+/**
+ * Self-hosted OCR runtime (worker, WASM core and English language data).
+ *
+ * Served from /ocr so OCR never contacts a CDN; the paths are resolved against the
+ * current origin so sub-path deployments keep working.
+ */
+const PDFJS_ASSETS = {
+  wasm: runtimeAssetUrl('pdfjs/wasm/'),
+  cmaps: runtimeAssetUrl('pdfjs/cmaps/'),
+  standardFonts: runtimeAssetUrl('pdfjs/standard_fonts/')
+};
+
+const OCR_ASSETS = {
+  worker: runtimeAssetUrl('ocr/tesseract-worker.js'),
+  // The LSTM-only core: tesseract.js appends nothing to a path ending in `.js`, and the
+  // glue file then loads its sibling tesseract-core-lstm.wasm from the same directory.
+  core: runtimeAssetUrl('ocr/core/tesseract-core-lstm.wasm.js'),
+  lang: runtimeAssetUrl('ocr/lang')
+};
+
+/**
+ * Options for every pdf.js document load.
+ *
+ * A PDF is untrusted input, so scripting, automatic form/annotation creation (which can
+ * pull remote resources) and eval-based font/CMap generation are all switched off. Only the
+ * bytes the visitor selected are parsed; pdf.js never fetches anything else.
+ *
+ * @param {Uint8Array|ArrayBuffer} data
+ * @param {{ password?: string }} [extra]
+ */
+function pdfjsDocumentOptions(data, extra = {}) {
+  return {
+    data,
+    enableScripting: false,
+    enableXfa: false,
+    isEvalSupported: false,
+    // Data files are self-hosted (scripts/prepare-runtime-assets.mjs): CMaps for CJK text,
+    // the standard font programs and the JBIG2/JPX/ICC WASM decoders. They load from this
+    // origin only, so a crafted PDF cannot make the browser fetch anything remote.
+    cMapUrl: PDFJS_ASSETS.cmaps,
+    cMapPacked: true,
+    standardFontDataUrl: PDFJS_ASSETS.standardFonts,
+    wasmUrl: PDFJS_ASSETS.wasm,
+    ...extra
+  };
 }
 
 /**
@@ -126,7 +230,7 @@ async function extractPdfPageTexts(file, onProgress) {
 async function extractPdfPageLayouts(file, onProgress) {
   const pdfjsLib = await loadPdfJs();
   const data = new Uint8Array(await readFileAsArrayBuffer(file));
-  const document = await pdfjsLib.getDocument({ data }).promise;
+  const document = await pdfjsLib.getDocument(pdfjsDocumentOptions(data)).promise;
   const pages = [];
 
   for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber++) {
@@ -1536,35 +1640,28 @@ export async function processPageNumbers(file, { position = 'bottom-center', for
 
   async function htmlDocumentMarkup(file) {
     const source = await file.text();
+    // A .txt file is plain text: render it as paragraphs instead of treating angle
+    // brackets in the text as markup.
+    if (file.name.toLowerCase().endsWith('.txt')) {
+      const paragraphs = source
+        .replace(/\r\n?/g, '\n')
+        .split(/\n{2,}/)
+        .map((block) => block.trim())
+        .filter(Boolean)
+        .map((block) => `<p style="white-space:pre-wrap">${xmlEscape(block)}</p>`)
+        .join('');
+      if (!paragraphs) throw new Error('No readable text was found in the selected file.');
+      return paragraphs;
+    }
+
     const parsed = new DOMParser().parseFromString(source, 'text/html');
-    const styles = Array.from(parsed.head.querySelectorAll('style'))
-      .map((style) => style.textContent || '')
-      .filter(Boolean)
-      .join('\n')
-      .replace(/@import[^;]+;?/gi, '')
-      .replace(/url\([^)]*\)/gi, 'none')
-      .replace(/</g, '\\3C ');
-    parsed.querySelectorAll('script,template,noscript,iframe,object,embed,style,link,base').forEach((element) => element.remove());
-    if (!parsed.body.textContent?.trim() && !parsed.body.querySelector('img,svg,table')) {
+    if (!parsed.body.textContent?.trim() && !parsed.body.querySelector('img,table')) {
       throw new Error('No readable HTML document content was found.');
     }
 
-    for (const element of parsed.body.querySelectorAll('*')) {
-      for (const attribute of Array.from(element.attributes)) {
-        if (/^on/i.test(attribute.name)) {
-          element.removeAttribute(attribute.name);
-          continue;
-        }
-        if (['src', 'href', 'xlink:href'].includes(attribute.name.toLowerCase()) &&
-            !/^(data:image\/(?:png|jpeg|gif|webp);base64,|#)/i.test(attribute.value.trim())) {
-          element.removeAttribute(attribute.name);
-        }
-      }
-      const inlineStyle = element.getAttribute('style');
-      if (inlineStyle) element.setAttribute('style', inlineStyle.replace(/url\([^)]*\)/gi, 'none').replace(/</g, '\\3C '));
-    }
-
-    return `${styles ? `<style>${styles}</style>` : ''}${parsed.body.innerHTML}`;
+    // Anything the visitor supplies is untrusted: scripts, handlers, remote images and
+    // network-reaching CSS are removed before the markup is laid out in the frame.
+    return sanitizeDocumentHtml(source);
   }
 
   /**
@@ -1660,9 +1757,21 @@ export async function processPageNumbers(file, { position = 'bottom-center', for
     iframe.setAttribute('aria-hidden', 'true');
     iframe.setAttribute('sandbox', 'allow-same-origin');
     iframe.style.cssText = `position:fixed;left:-12000px;top:0;width:${pageWidth}px;height:1200px;border:0;visibility:hidden`;
+    // The frame runs under our own Content-Security-Policy, so anything the policy blocks
+    // (for example framing, if the response is ever served with `frame-src 'none'`) shows up
+    // as a frame that never loads. Treat that as "no layout engine" and let the caller fall
+    // back to the text-preserving path instead of failing the conversion.
+    const FRAME_TIMEOUT_MS = 5000;
     const frameLoaded = new Promise((resolve, reject) => {
-      iframe.onload = resolve;
-      iframe.onerror = () => reject(new Error('Could not render the Office document in the browser.'));
+      const timer = setTimeout(() => reject(new Error('The browser did not render the document layout in time.')), FRAME_TIMEOUT_MS);
+      iframe.onload = () => {
+        clearTimeout(timer);
+        resolve(undefined);
+      };
+      iframe.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error('Could not render the Office document in the browser.'));
+      };
     });
     const css = `*{box-sizing:border-box}html,body{margin:0;padding:0;background:#fff;color:#222;font-family:Arial,sans-serif;font-size:12pt}#office-page{width:${pageWidth}px;padding:48px;overflow-wrap:anywhere}p{margin:0 0 10pt;line-height:1.35;min-height:1em}table{border-collapse:collapse;table-layout:fixed;width:100%;max-width:100%;margin:8px 0 14px}td,th{border:1px solid #9aa0a6;padding:5px 7px;vertical-align:top;overflow-wrap:anywhere}img{max-width:100%;height:auto;object-fit:contain;vertical-align:middle}.sheet{margin-bottom:20px}.sheet h2{font-size:15pt;margin:0 0 10pt}`;
     iframe.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>${css}</style></head><body><main id="office-page">${html}</main></body></html>`;
@@ -1684,6 +1793,7 @@ export async function processPageNumbers(file, { position = 'bottom-center', for
         ? lastSlide.getBoundingClientRect().bottom - contentRect.top + 48
         : Math.max(content.scrollHeight, pageHeight - 96);
       const pageCount = Math.max(1, Math.ceil(contentHeight / pageHeight));
+      assertPageBudget(pageCount, 'Office to PDF');
       const operations = [];
       const frameWindow = frameDocument.defaultView;
       if (!frameWindow) throw new Error('Could not access the Office document rendering context.');
@@ -1918,16 +2028,24 @@ export async function processPageNumbers(file, { position = 'bottom-center', for
     // Browsers lay the document out in a hidden frame and render pages to images, which
     // keeps exact fonts and positions. Without canvas support the same content still
     // becomes a PDF with real, selectable text rather than an error.
-    const result = html && canRasterizeLayout()
-      ? await officeHtmlToPdf(file, html, onProgress)
-      : html
-        ? await officeHtmlToTextPdf(file, html, onProgress)
-        : await (async () => {
+    /** @type {Awaited<ReturnType<typeof officeHtmlToPdf>> | null} */
+    let rasterized = null;
+    if (html && canRasterizeLayout()) {
+      try {
+        rasterized = await officeHtmlToPdf(file, html, onProgress);
+      } catch {
+        // Layout is a best effort: keep the conversion working with real, selectable text.
+        rasterized = null;
+      }
+    }
+    const result = rasterized ?? (html
+      ? await officeHtmlToTextPdf(file, html, onProgress)
+      : await (async () => {
           const text = await extractOfficeText(file);
           if (!text.trim()) throw new Error('No text was found in this Office document.');
           if (onProgress) onProgress(55, 'Converting extracted content to PDF...');
           return textToPdfDocument(text, file.name.replace(/\.[^/.]+$/, ''), onProgress);
-        })();
+        })());
 
     return {
       ...result,
@@ -1939,17 +2057,18 @@ export async function processPageNumbers(file, { position = 'bottom-center', for
   export async function processPDFToImages(file, format = 'png', onProgress) {
     const pdfjsLib = await loadPdfJs();
     const data = new Uint8Array(await readFileAsArrayBuffer(file));
-    const pdfDocument = await pdfjsLib.getDocument({ data }).promise;
-    assertRasterPageBudget(pdfDocument.numPages, 'Export Page Images');
+    const pdfDocument = await pdfjsLib.getDocument(pdfjsDocumentOptions(data)).promise;
+    assertPageBudget(pdfDocument.numPages, 'Export Page Images');
     const zip = new JSZip();
 
     for (let pageNumber = 1; pageNumber <= pdfDocument.numPages; pageNumber++) {
       if (onProgress) onProgress(10 + Math.round(pageNumber / pdfDocument.numPages * 80), `Rendering page ${pageNumber} of ${pdfDocument.numPages}...`);
       const page = await pdfDocument.getPage(pageNumber);
       const viewport = page.getViewport({ scale: 1.5 });
+      const size = canvasDimensions(viewport, 'Export Page Images');
       const canvas = document.createElement('canvas');
-      canvas.width = Math.ceil(viewport.width);
-      canvas.height = Math.ceil(viewport.height);
+      canvas.width = size.width;
+      canvas.height = size.height;
       const context = canvas.getContext('2d');
       if (!context) throw new Error('Your browser could not create an image canvas.');
       await page.render({ canvasContext: context, canvas, viewport }).promise;
@@ -2046,10 +2165,19 @@ export async function processPageNumbers(file, { position = 'bottom-center', for
       loadPdfJs(),
       import('tesseract.js')
     ]);
-    const source = await pdfjsLib.getDocument({
-      data: new Uint8Array(await readFileAsArrayBuffer(file)),
-      }).promise;
+    const source = await pdfjsLib.getDocument(pdfjsDocumentOptions(
+      new Uint8Array(await readFileAsArrayBuffer(file))
+    )).promise;
+    // Recognition is by far the slowest path here, so the page limit is tighter.
+    assertPageBudget(source.numPages, 'OCR PDF', 100);
+    // Everything OCR needs is served from this site: by default tesseract.js downloads
+    // its worker, WASM core and language data from a public CDN, which would mean a third
+    // party sees when documents are processed. The files live in /ocr (see README) and are
+    // fingerprinted only once, on first OCR use.
     const worker = await tesseract.createWorker('eng', 1, {
+      workerPath: OCR_ASSETS.worker,
+      corePath: OCR_ASSETS.core,
+      langPath: OCR_ASSETS.lang,
       logger: (message) => {
         if (message.status === 'recognizing text' && onProgress) {
           const percent = 15 + Math.round((message.progress || 0) * 70);
@@ -2066,9 +2194,10 @@ export async function processPageNumbers(file, { position = 'bottom-center', for
         if (onProgress) onProgress(15 + Math.round((pageNumber - 1) / source.numPages * 70), `Rendering scanned page ${pageNumber} of ${source.numPages}...`);
         const page = await source.getPage(pageNumber);
         const viewport = page.getViewport({ scale: 2 });
+        const size = canvasDimensions(viewport, 'OCR PDF');
         const canvas = document.createElement('canvas');
-        canvas.width = Math.ceil(viewport.width);
-        canvas.height = Math.ceil(viewport.height);
+        canvas.width = size.width;
+        canvas.height = size.height;
         const context = canvas.getContext('2d');
         if (!context) throw new Error('Your browser could not create an OCR canvas.');
         await page.render({ canvasContext: context, canvas, viewport }).promise;
@@ -2172,18 +2301,20 @@ export async function processPageNumbers(file, { position = 'bottom-center', for
 
   async function rasterizePDF(file, password, onProgress) {
     const pdfjsLib = await loadPdfJs();
-    const source = await pdfjsLib.getDocument({
-      data: new Uint8Array(await readFileAsArrayBuffer(file)),
-      password,
-      }).promise;
+    const source = await pdfjsLib.getDocument(pdfjsDocumentOptions(
+      new Uint8Array(await readFileAsArrayBuffer(file)),
+      { password }
+    )).promise;
+    assertPageBudget(source.numPages, 'Repair PDF');
     const repaired = await PDFDocument.create();
     for (let pageNumber = 1; pageNumber <= source.numPages; pageNumber++) {
       if (onProgress) onProgress(15 + Math.round(pageNumber / source.numPages * 70), `Rebuilding page ${pageNumber} of ${source.numPages}...`);
       const sourcePage = await source.getPage(pageNumber);
       const viewport = sourcePage.getViewport({ scale: 1.5 });
+      const size = canvasDimensions(viewport, 'Repair PDF');
       const canvas = document.createElement('canvas');
-      canvas.width = Math.ceil(viewport.width);
-      canvas.height = Math.ceil(viewport.height);
+      canvas.width = size.width;
+      canvas.height = size.height;
       const context = canvas.getContext('2d');
       if (!context) throw new Error('Your browser could not create a repair canvas.');
       await sourcePage.render({ canvasContext: context, canvas, viewport }).promise;
@@ -2276,8 +2407,9 @@ export async function processImagesToPDF(files, { orientation = 'portrait', page
         img.src = dataUrl;
       });
       const canvas = document.createElement('canvas');
-      canvas.width = img.naturalWidth;
-      canvas.height = img.naturalHeight;
+      const size = canvasDimensions({ width: img.naturalWidth, height: img.naturalHeight }, 'Images to PDF');
+      canvas.width = size.width;
+      canvas.height = size.height;
       const ctx = canvas.getContext('2d');
       if (!ctx) throw new Error('Your browser could not prepare this image for conversion.');
       ctx.drawImage(img, 0, 0);
@@ -2338,8 +2470,8 @@ export async function processCompressPDF(file, level = 'recommended', onProgress
   if (onProgress) onProgress(10, 'Rendering pages for image compression...');
   const pdfjsLib = await loadPdfJs();
   const sourceBytes = new Uint8Array(await readFileAsArrayBuffer(file));
-  const source = await pdfjsLib.getDocument({ data: sourceBytes }).promise;
-  assertRasterPageBudget(source.numPages, 'Compress PDF');
+  const source = await pdfjsLib.getDocument(pdfjsDocumentOptions(sourceBytes)).promise;
+  assertPageBudget(source.numPages, 'Compress PDF');
   const output = await PDFDocument.create();
   const scale = level === 'extreme' ? 1 : 1.5;
   const quality = level === 'extreme' ? 0.45 : 0.72;
@@ -2348,9 +2480,10 @@ export async function processCompressPDF(file, level = 'recommended', onProgress
     if (onProgress) onProgress(10 + Math.round(pageNumber / source.numPages * 65), `Compressing page ${pageNumber} of ${source.numPages}...`);
     const sourcePage = await source.getPage(pageNumber);
     const viewport = sourcePage.getViewport({ scale });
+    const size = canvasDimensions(viewport, 'Compress PDF');
     const canvas = document.createElement('canvas');
-    canvas.width = Math.ceil(viewport.width);
-    canvas.height = Math.ceil(viewport.height);
+    canvas.width = size.width;
+    canvas.height = size.height;
     const context = canvas.getContext('2d');
     if (!context) throw new Error('Your browser could not create a compression canvas.');
     await sourcePage.render({ canvasContext: context, canvas, viewport }).promise;
@@ -2649,3 +2782,22 @@ export async function processCreateBlankPDF(pageCount = 1, size = 'a4', onProgre
     pageCount
   };
 }
+
+/**
+ * Internals exported for tests and diagnostics.
+ *
+ * The asset locations must stay on this origin — nothing here may point at a CDN, because the
+ * Content-Security-Policy does not allow one. The limits are the guards that reject "PDF
+ * bombs" before any canvas or worker is allocated.
+ */
+export {
+  PDFJS_ASSETS,
+  OCR_ASSETS,
+  pdfjsDocumentOptions,
+  runtimeAssetUrl,
+  assertPageBudget,
+  canvasDimensions,
+  MAX_RASTER_PAGES,
+  MAX_PARSED_PAGES,
+  MAX_CANVAS_EDGE
+};

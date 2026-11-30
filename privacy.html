@@ -3,7 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <script>document.documentElement.classList.add('js-reveal');</script>
+    <!-- Same-origin file, so the CSP needs no hash and no 'unsafe-inline' for it. -->
+    <script src="/theme-early.js"></script>
     <title>Privacy Policy - pdfilove</title>
     <meta name="description" content="pdfilove privacy policy: documents are processed in your browser, never uploaded, and never retained on a server." />
 
@@ -87,7 +88,7 @@
         <article data-reveal-group style="line-height: 1.7; color: var(--color-text);">
           <header data-reveal style="margin-bottom: 32px; border-bottom: 1px solid var(--color-border); padding-bottom: 24px;">
             <h1 style="font-size: 2.25rem; font-weight: 800; margin-bottom: 8px;">Privacy Policy</h1>
-            <p style="color: var(--color-text-secondary); font-size: 0.9375rem;">Last revised: October 29, 2026 &bull; Effective Date: October 29, 2026</p>
+            <p style="color: var(--color-text-secondary); font-size: 0.9375rem;">Last revised: November 26, 2026 &bull; Effective Date: November 26, 2026</p>
           </header>
 
           <section data-reveal style="margin-bottom: 28px;">
@@ -95,8 +96,11 @@
             <p style="color: var(--color-text-secondary); margin-bottom: 12px;">
               pdfilove ("we", "our", or "the Platform") operates on a privacy-by-design architecture. When you use any client-ready PDF tool on pdfilove (including Merge, Split, Rotate, Compress, Watermark, Page Numbers, Flatten, and Image conversion), <strong>your files are never uploaded to our servers</strong>.
             </p>
-            <p style="color: var(--color-text-secondary);">
+            <p style="color: var(--color-text-secondary); margin-bottom: 12px;">
               All file parsing, page manipulation, stream restructuring, and generation are performed directly within the browser runtime using local JavaScript and WebAssembly sandbox memory.
+            </p>
+            <p style="color: var(--color-text-secondary);">
+              pdfilove has <strong>no backend application server and no database</strong>. There is no endpoint that accepts a document, no queue that processes one, and no storage bucket that holds one. The site serves static files (HTML, CSS, JavaScript and the WebAssembly/OCR assets the tools need); the conversion itself happens on your device. Opening the browser's Developer Tools &rarr; Network panel while using any tool shows the document never leaves it.
             </p>
           </section>
 
@@ -106,8 +110,9 @@
               Documents selected via drag-and-drop or file pickers are read into browser memory via HTML5 FileReader APIs as temporary ArrayBuffers.
             </p>
             <ul style="padding-left: 24px; color: var(--color-text-secondary); margin-bottom: 12px;">
-              <li style="margin-bottom: 6px;">We do not retain, copy, or index document contents.</li>
-              <li style="margin-bottom: 6px;">Generated download links utilize temporary browser object URLs (`blob:`) which expire upon closing your browser window.</li>
+              <li style="margin-bottom: 6px;">We do not receive, retain, copy, or index document contents.</li>
+              <li style="margin-bottom: 6px;">Generated downloads use temporary browser object URLs (<code>blob:</code>) that are revoked automatically a minute after the download starts, and again when you close the tab.</li>
+              <li style="margin-bottom: 6px;">Text recognition (OCR) and PDF rendering run in local Web Workers on the same machine; the language data and decoder files they need are served by this website itself, not by a third-party CDN.</li>
               <li>No document data is transmitted to analytics or advertising networks.</li>
             </ul>
           </section>
@@ -120,7 +125,17 @@
           </section>
 
           <section data-reveal style="margin-bottom: 28px;">
-            <h2 style="font-size: 1.35rem; font-weight: 700; margin-bottom: 12px;">4. Cookies & Local Storage</h2>
+            <h2 style="font-size: 1.35rem; font-weight: 700; margin-bottom: 12px;">4. How We Handle Untrusted Files</h2>
+            <p style="color: var(--color-text-secondary); margin-bottom: 12px;">
+              We treat every uploaded file as potentially hostile, including its filename and embedded metadata. Document titles, authors, subjects, keywords and extracted text are always displayed as plain text, never as executable markup. HTML files converted to PDF are sanitised before they are laid out, and scripting is disabled while PDFs are parsed, so a crafted document cannot run code in this site.
+            </p>
+            <p style="color: var(--color-text-secondary);">
+              File size, page count and page dimensions are checked in the browser before processing starts so that an oversized or deliberately malformed document is refused with an explanation instead of exhausting your device's memory.
+            </p>
+          </section>
+
+          <section data-reveal style="margin-bottom: 28px;">
+            <h2 style="font-size: 1.35rem; font-weight: 700; margin-bottom: 12px;">5. Cookies & Local Storage</h2>
             <p style="color: var(--color-text-secondary);">
               pdfilove does not deploy persistent third-party tracking cookies. Minimal functional state (such as active category tabs or accessibility preferences) may be kept in your browser's local memory to enhance your direct session.
             </p>
