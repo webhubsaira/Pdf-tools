@@ -7,6 +7,7 @@ import { initNavigation } from './navigation.js';
 import { initScrollReveal } from './scroll-reveal.js';
 import { TOOLS, CATEGORIES, filterTools, getToolById } from './tools.js';
 import { formatBytes, validateFile, triggerDownload, cleanupObjectURLs } from './file-handler.js';
+import { sanitizeText, sanitizeIconMarkup, escapeHtml } from './sanitize.js';
 /**
  * The PDF engine (pdf-lib, JSZip, pdf.js…) is by far the heaviest part of the bundle.
  * Loading it on first use keeps the legal/marketing pages light.
@@ -73,6 +74,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initSearchAndFilters();
   initToolModal();
   initHeroActions();
+  bindMarketingActions();
   checkUrlParams();
 });
 
@@ -104,16 +106,18 @@ function renderTools() {
 
   if (emptyState) emptyState.classList.remove('visible');
 
+  // Card markup is built as a string, so every value is escaped first: the registry is
+  // code, but one stray '<' in a tool description should not be able to inject markup.
   const renderToolCard = (tool, isDuplicate = false) => `
-      <article class="tool-card" data-reveal="scale" data-id="${tool.id}" data-cat="${tool.category}" role="button" tabindex="${isDuplicate ? '-1' : '0'}" aria-label="Open ${tool.name}"${isDuplicate ? ' aria-hidden="true"' : ''}>
-        ${tool.badge ? `<span class="tool-badge badge-${tool.badge.toLowerCase()}">${tool.badge}</span>` : ''}
+      <article class="tool-card" data-reveal="scale" data-id="${escapeHtml(tool.id)}" data-cat="${escapeHtml(tool.category)}" role="button" tabindex="${isDuplicate ? '-1' : '0'}" aria-label="Open ${escapeHtml(tool.name)}"${isDuplicate ? ' aria-hidden="true"' : ''}>
+        ${tool.badge ? `<span class="tool-badge badge-${escapeHtml(tool.badge.toLowerCase())}">${escapeHtml(tool.badge)}</span>` : ''}
         <div class="tool-icon-wrap" aria-hidden="true">
-          ${tool.icon}
+          ${sanitizeIconMarkup(tool.icon)}
         </div>
-        <h3 class="tool-title">${tool.name}</h3>
-        <p class="tool-desc">${tool.desc}</p>
+        <h3 class="tool-title">${escapeHtml(tool.name)}</h3>
+        <p class="tool-desc">${escapeHtml(tool.desc)}</p>
         <div class="tool-card-footer">
-          <span class="tool-tag">${tool.categoryName.replace(' PDF', '')}</span>
+          <span class="tool-tag">${escapeHtml(tool.categoryName.replace(' PDF', ''))}</span>
           <span class="tool-action-label">
             Open Tool
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m9 18 6-6-6-6"/></svg>
@@ -280,7 +284,7 @@ function pickToolForFiles(files) {
       : {
         toolId,
         validFiles: office.slice(0, 1),
-        notice: `Office to PDF converts one document at a time. Starting with "${office[0].name}".`
+        notice: `Office to PDF converts one document at a time. Starting with "${sanitizeText(office[0].name)}".`
       };
   }
   if (images.length && !pdfs.length && !unsupported.length) {
@@ -321,6 +325,15 @@ function checkUrlParams() {
   const toolParam = urlParams.get('tool');
   if (toolParam && getToolById(toolParam)) {
     openToolStudio(toolParam);
+    return;
+  }
+
+  // `?cat=` deep-links a category from the footer and from external pages. This used to be a
+  // second inline script in tools.html, which the CSP blocks.
+  const category = urlParams.get('cat');
+  if (category) {
+    const button = document.querySelector(`.filter-btn[data-category="${CSS.escape(category)}"]`);
+    if (button instanceof HTMLElement) button.click();
   }
 }
 
@@ -407,7 +420,7 @@ export function openToolStudio(toolId, preloadedFiles = []) {
   const badgeEl = document.getElementById('tool-modal-badge');
 
   if (titleEl) titleEl.textContent = tool.name;
-  if (iconEl) iconEl.innerHTML = tool.icon;
+  if (iconEl) iconEl.innerHTML = sanitizeIconMarkup(tool.icon);
   if (badgeEl) badgeEl.textContent = tool.categoryName;
 
   renderToolBody(tool);
@@ -473,7 +486,7 @@ function renderToolBody(tool) {
             To preserve user privacy and maintain 100% serverless browser processing, pdfilove runs all PDF organizing, splitting, merging, watermarking, rotating, compression, and image conversion entirely on client-side WebAssembly and JS. For proprietary Office conversion, connect your Hostinger Node.js backend or LibreOffice microservice endpoint.
           </p>
         </div>
-        <button class="btn btn-primary" onclick="window.DocuFlowApp.openToolStudio('merge-pdf')">Explore Client-Side Tools</button>
+        <button class="btn btn-primary" data-open-tool="merge-pdf">Explore Client-Side Tools</button>
       </div>
     `;
     return;
@@ -1029,8 +1042,10 @@ function updateFilesQueue(tool) {
     info.className = 'file-item-info';
     const name = document.createElement('div');
     name.className = 'file-item-name';
-    name.textContent = file.name;
-    name.title = file.name;
+    // File names come from the visitor's disk: render them strictly as text, with
+    // control and bidirectional-override characters removed.
+    name.textContent = sanitizeText(file.name) || 'Untitled document';
+    name.title = sanitizeText(file.name);
 
     const meta = document.createElement('div');
     meta.className = 'file-item-meta';
@@ -1053,7 +1068,7 @@ function updateFilesQueue(tool) {
     removeButton.className = 'btn-file-action';
     removeButton.dataset.removeIdx = String(idx);
     removeButton.title = 'Remove file';
-    removeButton.setAttribute('aria-label', `Remove ${file.name}`);
+    removeButton.setAttribute('aria-label', `Remove ${sanitizeText(file.name)}`);
     removeButton.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
     removeButton.addEventListener('click', () => {
       state.selectedFiles.splice(idx, 1);
@@ -1368,8 +1383,36 @@ async function executeToolOperation(tool, showAlert) {
   }
 }
 
-// Exposed for the inline onclick handlers in the marketing pages.
 appWindow.DocuFlowApp = {
   openToolStudio,
   closeToolStudio
 };
+
+/**
+ * Activate the marketing pages' controls.
+ *
+ * These used to be inline `onclick` attributes, which the Content-Security-Policy blocks
+ * (`script-src 'self'`): the buttons would silently do nothing in production. Delegating from
+ * the document keeps the markup declarative and the CSP free of `'unsafe-inline'`.
+ */
+function bindMarketingActions() {
+  document.addEventListener('click', (event) => {
+    const target = event.target instanceof Element
+      ? event.target.closest('[data-open-tool], [data-click]')
+      : null;
+    if (!target) return;
+
+    const toolId = target.getAttribute('data-open-tool');
+    if (toolId) {
+      event.preventDefault();
+      openToolStudio(toolId);
+      return;
+    }
+
+    if (target.getAttribute('data-click') === 'search-clear') {
+      event.preventDefault();
+      document.getElementById('search-clear')?.click();
+    }
+  });
+}
+
